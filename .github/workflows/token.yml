@@ -1,0 +1,20 @@
+name: Instagram tokenini yangilash
+on:
+  schedule: [{cron: "23 2 * * 1"}]   # har dushanba
+  workflow_dispatch:
+permissions: {}
+jobs:
+  refresh:
+    if: vars.PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -euo pipefail
+          [ -n "$GH_TOKEN" ] || { echo "::error::GH_PAT kiritilmagan. IG_TOKEN 60 kunda tugaydi."; exit 1; }
+          NEW=$(curl -sS --get https://graph.instagram.com/refresh_access_token -d grant_type=ig_refresh_token --data-urlencode "access_token=$IG_TOKEN" | jq -r '.access_token // empty')
+          [ -n "$NEW" ] || { echo "::error::Token yangilanmadi. Meta panelidan yangi token oling."; exit 1; }
+          echo "::add-mask::$NEW"
+          printf %s "$NEW" | gh secret set IG_TOKEN --repo "$GITHUB_REPOSITORY"
