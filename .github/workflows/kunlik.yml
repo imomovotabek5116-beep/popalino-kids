@@ -1,0 +1,56 @@
+name: Kunlik kontent
+on:
+  schedule:
+    - cron: "47 4 * * *"    # 09:47 Toshkent - rasmli post
+    - cron: "17 13 * * *"   # 18:17 Toshkent - video (Reels)
+  workflow_dispatch:
+    inputs:
+      kind: {description: "Nima yaratilsin", type: choice, options: [reel, post], default: reel}
+      demo: {description: "Sinov (API kalitsiz, joylamaydi)", type: boolean, default: false}
+permissions: {contents: write}
+concurrency: {group: kunlik, cancel-in-progress: false}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KIND: ${{ inputs.kind || (github.event.schedule == '47 4 * * *' && 'post' || 'reel') }}
+      DEMO: ${{ inputs.demo && '--demo' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libcairo2 && pip install -q -r requirements.txt
+      - name: Kontent yaratish
+        id: make
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AZURE_SPEECH_KEY: ${{ secrets.AZURE_SPEECH_KEY }}
+          AZURE_SPEECH_REGION: ${{ secrets.AZURE_SPEECH_REGION }}
+          IG_HANDLE: ${{ vars.IG_HANDLE }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ] && [ -z "$DEMO" ]; then
+            echo "::warning::ANTHROPIC_API_KEY hali kiritilmagan"; exit 0
+          fi
+          python agent.py make "$KIND" $DEMO
+      - name: Ko'rib chiqish uchun saqlash
+        if: steps.make.outputs.made == 'true'
+        uses: actions/upload-artifact@v4
+        with: {name: "kontent-${{ github.run_id }}", path: out/, retention-days: 14}
+      - name: Instagram'ga joylash
+        if: steps.make.outputs.made == 'true' && vars.PUBLISH == 'true' && !inputs.demo
+        env:
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global user.name bolalar-agent
+          git config --global user.email bolalar-agent@users.noreply.github.com
+          # Media alohida "media" tarmog'iga qo'yiladi, har safar eskisining o'rniga
+          D=$(mktemp -d); cp out/media.* "$D"; git -C "$D" init -q -b media
+          git -C "$D" add . ; git -C "$D" commit -qm media
+          git -C "$D" push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" media
+          export MEDIA_SHA=$(git -C "$D" rev-parse HEAD); sleep 10
+          python agent.py publish
+          git add history.json; git commit -qm "Joylandi: $KIND"; git pull -q --rebase; git push -q
